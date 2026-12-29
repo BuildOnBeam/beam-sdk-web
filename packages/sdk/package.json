@@ -11,7 +11,7 @@
   "private": false,
   "scripts": {
     "dev": "tsc -w",
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "tsx --test test/*.test.ts",
     "prepublish": "tsc",
     "generate": "orval --config ./orval.config.ts && tsx orval.cleanup.ts"
   },

@@ -212,8 +212,8 @@ export class BeamClient {
     assert(chainId, 'Chain ID is not set');
 
     return this.#sessionManager.signOperation(
-      operationId,
       entityId,
+      operationId,
       chainId,
       useBrowserFallback,
     );

@@ -248,7 +248,7 @@ export class SessionManager {
    * @returns Promise<boolean>
    */
   async revokeSession(entityId: string, chainId: number) {
-    let { session, key } = await this.getActiveSessionAndKeys(
+    const { session, key } = await this.getActiveSessionAndKeys(
       entityId,
       chainId,
     );
@@ -261,66 +261,66 @@ export class SessionManager {
 
     this.log('Revoking session');
 
-    key = this.getOrCreateSigningKey(true);
+    return this.withConfirmationScreen()(async () => {
+      let operation: PlayerOperationResponse | null = null;
+      let error: string | null = null;
 
-    let operation: PlayerOperationResponse | null = null;
-    let error: string | null = null;
+      try {
+        const account = privateKeyToAccount(key);
 
-    try {
-      const account = privateKeyToAccount(key);
+        const result = await this.api.revokeSession(entityId, {
+          chainId,
+          address: account.address,
+          authProvider: this.#config.authProvider,
+        });
 
-      const result = await this.api.revokeSession(entityId, {
-        chainId,
-        address: account.address,
-        authProvider: this.#config.authProvider,
-      });
-
-      if (result) operation = result;
-    } catch (error: unknown) {
-      this.log(
-        `Failed to  revoke session: ${
-          error instanceof Error ? error.message : 'Unknown error.'
-        }`,
-      );
-    }
-
-    if (!operation) {
-      this.log('Failed to get operation to revoke session');
-
-      throw new Error('Failed to get operation to revoke session');
-    }
-
-    try {
-      this.log(`Signing operation using browser: ${operation.id}`);
-
-      const result = await this.#confirm.signOperation(operation.url);
-
-      this.log(`Operation signed: ${result.confirmed}`);
-
-      if (!result.confirmed) {
-        throw new Error('Unable to sign operation');
+        if (result) operation = result;
+      } catch (error: unknown) {
+        this.log(
+          `Failed to  revoke session: ${
+            error instanceof Error ? error.message : 'Unknown error.'
+          }`,
+        );
       }
-    } catch (err: unknown) {
-      this.log(
-        `Failed to sign operation: ${
-          err instanceof Error ? err.message : 'Unknown error.'
-        }`,
-      );
 
-      error = err instanceof Error ? err.message : 'Unknown error.';
-    }
+      if (!operation) {
+        this.log('Failed to get operation to revoke session');
 
-    if (error) throw new Error(error);
+        throw new Error('Failed to get operation to revoke session');
+      }
 
-    operation = await this.api.getOperation(operation.id);
+      try {
+        this.log(`Signing operation using browser: ${operation.id}`);
 
-    if (operation.status !== PlayerOperationResponseStatus.Executed) {
-      throw new Error(`Operation failed with status: ${operation.status}`);
-    }
+        const result = await this.#confirm.signOperation(operation.url);
 
-    this.clearSession();
+        this.log(`Operation signed: ${result.confirmed}`);
 
-    return true;
+        if (!result.confirmed) {
+          throw new Error('Unable to sign operation');
+        }
+      } catch (err: unknown) {
+        this.log(
+          `Failed to sign operation: ${
+            err instanceof Error ? err.message : 'Unknown error.'
+          }`,
+        );
+
+        error = err instanceof Error ? err.message : 'Unknown error.';
+      }
+
+      if (error) throw new Error(error);
+
+      operation = await this.api.getOperation(operation.id);
+
+      if (operation.status !== PlayerOperationResponseStatus.Executed) {
+        throw new Error(`Operation failed with status: ${operation.status}`);
+      }
+
+      this.clearSession();
+
+      return true;
+    });
   }
 
   /**
