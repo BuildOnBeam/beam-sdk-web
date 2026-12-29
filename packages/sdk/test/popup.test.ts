@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { BeamClient, ChainId } from '../src';
 import { AXIOS_INSTANCE } from '../src/lib/api/beam-axios-client';
+import { BeamConfiguration } from '../src/lib/config';
+import { StorageKey, StorageService } from '../src/lib/storage';
+import { SessionManager } from '../src/sessionManager';
 
 const ENTITY_ID = 'my-entity';
 const AUTH_URL = 'https://identity.preview.onbeam.com';
 const ADDRESS = `0x${'11'.repeat(20)}`;
 
-type Popup = { closed: boolean; url?: string };
+type Popup = { closed: boolean; url?: string; window?: unknown };
 
 let popups: Popup[];
 let listeners: Set<(event: any) => void>;
@@ -20,10 +24,18 @@ beforeEach(() => {
   timers = new Set();
 
   mock.timers.reset();
-  mock.timers.enable({ apis: ['setInterval'] });
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
 
   // Keep track of the timers that are still running
-  const { setInterval, clearInterval } = globalThis;
+  const { setInterval, clearInterval, setTimeout } = globalThis;
+  mock.method(globalThis, 'setTimeout', (callback: any, delay: number) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      callback();
+    }, delay);
+    timers.add(timer);
+    return timer;
+  });
   mock.method(globalThis, 'setInterval', (callback: any, delay: number) => {
     const timer = setInterval(callback, delay);
     timers.add(timer);
@@ -68,7 +80,7 @@ beforeEach(() => {
       open: () => {
         const popup: Popup = { closed: false };
         popups.push(popup);
-        return {
+        popup.window = {
           get closed() {
             return popup.closed;
           },
@@ -82,6 +94,7 @@ beforeEach(() => {
             },
           },
         };
+        return popup.window;
       },
     },
   });
@@ -95,21 +108,31 @@ beforeEach(() => {
   });
 });
 
-const createClient = () =>
-  new BeamClient({
-    chains: [
-      { id: ChainId.BEAM_TESTNET, publishableKey: 'test', isPreview: true },
-    ],
-    chainId: ChainId.BEAM_TESTNET,
+const config = {
+  chains: [
+    { id: ChainId.BEAM_TESTNET, publishableKey: 'test', isPreview: true },
+  ],
+  chainId: ChainId.BEAM_TESTNET,
+};
+
+const createClient = () => new BeamClient(config);
+
+/** For the calls that games make through the wallet provider, which itself needs a network */
+const createSessionManager = () =>
+  new SessionManager({
+    config: new BeamConfiguration(config),
+    storage: new StorageService(window.localStorage),
   });
 
 /** Lets the promises of the SDK continue */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
-/** Starts a call and waits until its popup shows the request */
-const connect = async (client: BeamClient) => {
-  const call: { result?: unknown; error?: Error } = {};
-  client.connectUserToGame(ENTITY_ID).then(
+type Call = { result?: unknown; error?: Error };
+
+/** Keeps track of a call and waits until its popup shows the request */
+const track = async (promise: Promise<unknown>) => {
+  const call: Call = {};
+  promise.then(
     (result) => {
       call.result = result;
     },
@@ -122,30 +145,45 @@ const connect = async (client: BeamClient) => {
   return call;
 };
 
-const answer = async (messageType: string) => {
+const connect = (client: BeamClient) =>
+  track(client.connectUserToGame(ENTITY_ID));
+
+const answer = async (
+  messageType: string,
+  popup = popups.at(-1),
+  payload: object = { address: ADDRESS },
+) => {
   for (const listener of [...listeners]) {
     listener({
       origin: AUTH_URL,
+      source: popup?.window,
       data: {
         eventType: 'beam_sdk_event',
         messageType,
-        payload: { address: ADDRESS },
+        payload,
       },
     });
   }
   await settle();
 };
 
-const waitOneSecond = async () => {
-  mock.timers.tick(1000);
+const wait = async (ms: number) => {
+  mock.timers.tick(ms);
   await settle();
 };
+const waitOneSecond = () => wait(1000);
 
-const closeByPlayer = async () => {
+const closePopupWindow = () => {
   const popup = popups.at(-1);
   assert.ok(popup);
   popup.closed = true;
-  await waitOneSecond();
+};
+
+/** The SDK sees this within a second, and then waits half a second for an answer */
+const closeByPlayer = async () => {
+  closePopupWindow();
+  await wait(1000);
+  await wait(500);
 };
 
 const assertNothingLeft = () => {
@@ -208,9 +246,8 @@ test('nothing is left when the overlay is closed before the popup shows the requ
   };
 
   await assert.rejects(
-    createClient()
-      .connectProvider({ announceProvider: false })
-      .request({ method: 'eth_requestAccounts' }),
+    createSessionManager().connect(ChainId.BEAM_TESTNET, 'message'),
+    /Failed to get address/,
   );
   assert.equal(popups.length, 1);
   assertNothingLeft();
@@ -231,3 +268,176 @@ test('a call that ends late does not close the popup of the next call', async ()
   assert.deepEqual(second, { result: { address: ADDRESS } });
   assertNothingLeft();
 });
+
+for (const afterEarlierPopup of [false, true]) {
+  const suffix = afterEarlierPopup ? ' after an earlier popup' : '';
+
+  const start = async () => {
+    const client = createClient();
+    if (afterEarlierPopup) {
+      await connect(client);
+      await answer('request_connection_confirmed');
+    }
+    return connect(client);
+  };
+
+  test(`an answer just before the popup closes counts${suffix}`, async () => {
+    const call = await start();
+    await answer('request_connection_confirmed');
+    closePopupWindow();
+    await wait(1000);
+    await wait(500);
+
+    assert.deepEqual(call, { result: { address: ADDRESS } });
+    assertNothingLeft();
+  });
+
+  test(`an answer just after the popup is seen closed counts${suffix}`, async () => {
+    const call = await start();
+    closePopupWindow();
+    await wait(1000);
+    await wait(499);
+    assert.deepEqual(call, {}, 'the call still waits');
+    await answer('request_connection_confirmed');
+
+    assert.deepEqual(call, { result: { address: ADDRESS } });
+    assertNothingLeft();
+  });
+
+  test(`a popup that closes without an answer gives an error${suffix}`, async () => {
+    const call = await start();
+    await closeByPlayer();
+
+    assert.equal(call.error?.message, 'Unable to confirm connection request');
+    assertNothingLeft();
+  });
+}
+
+test('a late answer does not reach the next call', async () => {
+  const client = createClient();
+
+  const first = await connect(client);
+  const firstPopup = popups.at(-1);
+  await closeByPlayer();
+  assert.ok(first.error, 'the first call has ended');
+
+  const second = await connect(client);
+  await answer('request_connection_confirmed', firstPopup);
+  assert.deepEqual(second, {}, 'the second call still waits');
+
+  await answer('request_connection_confirmed');
+  assert.deepEqual(second, { result: { address: ADDRESS } });
+  assertNothingLeft();
+});
+
+test('calls that share a popup both get its answer', async () => {
+  const client = createClient();
+
+  const first = await connect(client);
+  const second = await connect(client);
+  assert.equal(popups.length, 1);
+  await answer('request_connection_confirmed');
+
+  assert.deepEqual(first, { result: { address: ADDRESS } });
+  assert.deepEqual(second, { result: { address: ADDRESS } });
+  assertNothingLeft();
+});
+
+const key = generatePrivateKey();
+const account = privateKeyToAccount(key);
+const session = {
+  isActive: true,
+  startTime: '2000-01-01T00:00:00.000Z',
+  endTime: '2999-01-01T00:00:00.000Z',
+  sessionAddress: account.address,
+};
+const chainId = ChainId.BEAM_TESTNET;
+
+/** connectUserToGame is tested above, these are the other calls that use the popup */
+const otherCalls: {
+  name: string;
+  message: string;
+  start: (manager: SessionManager) => Promise<unknown>;
+}[] = [
+  {
+    name: 'connecting a wallet',
+    message: 'request_message_signature_confirmed',
+    start: (manager) => manager.connect(chainId, 'message'),
+  },
+  {
+    name: 'createSession',
+    message: 'request_session_confirmed',
+    start: (manager) => manager.createSession(ENTITY_ID, chainId),
+  },
+  {
+    name: 'revokeSession',
+    message: 'sign_operation_confirmed',
+    start: (manager) => {
+      window.localStorage.setItem(StorageKey.SESSION, JSON.stringify(session));
+      return manager.revokeSession(ENTITY_ID, chainId);
+    },
+  },
+  {
+    name: 'signOperation',
+    message: 'sign_operation_confirmed',
+    start: (manager) =>
+      manager.signOperation(ENTITY_ID, 'my-operation', chainId, true),
+  },
+  {
+    name: 'signing a message',
+    message: 'sign_operation_confirmed',
+    start: (manager) => manager.signMessageOrData(chainId, ADDRESS, 'message'),
+  },
+  {
+    name: 'sending a transaction',
+    message: 'sign_operation_confirmed',
+    start: (manager) =>
+      manager.sendTransaction(ADDRESS, chainId, true, {
+        contractAddress: ADDRESS,
+        functionName: 'mint',
+      } as any),
+  },
+];
+
+for (const { name, message, start } of otherCalls) {
+  const startCall = async () => {
+    window.localStorage.setItem(StorageKey.SIGNING_KEY, JSON.stringify(key));
+    return track(start(createSessionManager()));
+  };
+
+  test(`${name}: an answer just after the popup is seen closed counts`, async () => {
+    let confirmed = false;
+    AXIOS_INSTANCE.defaults.adapter = async (config: any) => {
+      let data: unknown = {
+        id: 'my-operation',
+        status: 'Executed',
+        url: `${AUTH_URL}/operation/my-operation`,
+        actions: [{ id: 'my-action', signature: { signature: '0x01' } }],
+      };
+      if (config.url.endsWith('/active')) {
+        // The new session has a new key
+        const key = JSON.parse(
+          window.localStorage.getItem(StorageKey.SIGNING_KEY)!,
+        );
+        const sessionAddress = privateKeyToAccount(key).address;
+        data = confirmed ? { ...session, sessionAddress } : null;
+      }
+      return { data, status: 200, statusText: 'OK', headers: {}, config };
+    };
+
+    const call = await startCall();
+    closePopupWindow();
+    await wait(1000);
+    confirmed = true;
+    await answer(message, popups.at(-1), {
+      address: ADDRESS,
+      ownerAddress: account.address,
+      signature: await account.signMessage({ message: 'message' }),
+    });
+    await wait(500);
+
+    assert.equal(call.error, undefined);
+    assert.ok(call.result, 'the call has a result');
+    assertNothingLeft();
+  });
+}

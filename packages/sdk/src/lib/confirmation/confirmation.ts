@@ -14,6 +14,13 @@ const CONFIRMATION_WINDOW_HEIGHT = 720;
 const CONFIRMATION_WINDOW_WIDTH = 640;
 const CONFIRMATION_WINDOW_CLOSED_POLLING_DURATION = 1000;
 
+/**
+ * The popup sends its answer and closes itself right after that. The page can see that it's closed
+ * before the answer arrives, so we wait for an answer that is still on its way. This takes a few
+ * milliseconds, the rest is margin for slow devices.
+ */
+const CONFIRMATION_MESSAGE_GRACE_DURATION = 500;
+
 export const CONFIRMATION_IFRAME_ID = 'beam-confirm';
 export const CONFIRMATION_IFRAME_STYLE =
   'display: none; position: absolute;width:0px;height:0px;border:0;';
@@ -42,10 +49,11 @@ export default class ConfirmationScreen {
     RequestSignatureResult | RequestConnectionResult | ConfirmationResult
   > {
     return new Promise((resolve, reject) => {
-      const messageHandler = ({ data, origin }: MessageEvent) => {
+      const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
-          data.eventType !== BEAM_EVENT_TYPE
+          data.eventType !== BEAM_EVENT_TYPE ||
+          this.isFromEarlierPopup(source)
         ) {
           return;
         }
@@ -87,10 +95,11 @@ export default class ConfirmationScreen {
 
   requestSession(url: string): Promise<ConfirmationResult> {
     return new Promise((resolve, reject) => {
-      const messageHandler = ({ data, origin }: MessageEvent) => {
+      const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
-          data.eventType !== BEAM_EVENT_TYPE
+          data.eventType !== BEAM_EVENT_TYPE ||
+          this.isFromEarlierPopup(source)
         ) {
           return;
         }
@@ -125,10 +134,11 @@ export default class ConfirmationScreen {
 
   signOperation(url: string): Promise<ConfirmationResult> {
     return new Promise((resolve, reject) => {
-      const messageHandler = ({ data, origin }: MessageEvent) => {
+      const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
-          data.eventType !== BEAM_EVENT_TYPE
+          data.eventType !== BEAM_EVENT_TYPE ||
+          this.isFromEarlierPopup(source)
         ) {
           return;
         }
@@ -246,18 +256,28 @@ export default class ConfirmationScreen {
 
     const { overlay } = this;
 
+    const endAsClosed = () => {
+      this.stopWaiting(messageHandler);
+      resolve({ confirmed: false });
+
+      // Another call can already have opened a new popup
+      if (this.overlay === overlay) this.confirmationWindow = undefined;
+    };
+
     // https://stackoverflow.com/questions/9388380/capture-the-close-event-of-popup-window-in-javascript/48240128#48240128
     const timerCallback = () => {
       // The overlay is removed when the popup is closed from this page
       const isCurrentPopup = this.overlay === overlay;
 
-      if (isCurrentPopup && !this.confirmationWindow?.closed) return;
-
-      this.stopWaiting(messageHandler);
-      resolve({ confirmed: false });
-
-      // Another call can already have opened a new popup
-      if (isCurrentPopup) this.confirmationWindow = undefined;
+      if (!isCurrentPopup) {
+        endAsClosed();
+      } else if (this.confirmationWindow?.closed) {
+        clearInterval(this.timers.get(messageHandler));
+        this.timers.set(
+          messageHandler,
+          setTimeout(endAsClosed, CONFIRMATION_MESSAGE_GRACE_DURATION),
+        );
+      }
     };
     this.startTimer(messageHandler, timerCallback);
 
@@ -268,6 +288,15 @@ export default class ConfirmationScreen {
         timerCallback,
       );
     });
+  }
+
+  /** A late answer from a popup that is already closed is not meant for the call of the current popup */
+  private isFromEarlierPopup(source: MessageEvent['source']) {
+    return (
+      !!this.confirmationWindow &&
+      source !== this.confirmationWindow &&
+      !!(source as Window | null)?.closed
+    );
   }
 
   private startTimer(messageHandler: MessageHandler, callback: () => void) {
