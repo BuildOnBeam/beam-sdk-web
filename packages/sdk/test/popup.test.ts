@@ -17,11 +17,16 @@ let popups: Popup[];
 let listeners: Set<(event: any) => void>;
 let timers: Set<unknown>;
 let clickCloseOnOverlay: () => void;
+let clickTryAgain: () => void;
+let popupsBlocked: boolean;
+let overlaysShown: number;
 
 beforeEach(() => {
   popups = [];
   listeners = new Set();
   timers = new Set();
+  popupsBlocked = false;
+  overlaysShown = 0;
 
   mock.timers.reset();
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
@@ -50,21 +55,46 @@ beforeEach(() => {
   const anything: any = new Proxy(() => {}, {
     get: (_, name) =>
       name === 'getElementById'
-        ? (id: string) => (id === 'beam-overlay-close' ? closeButton : anything)
+        ? (id: string) => buttons[id] ?? anything
         : anything,
     set: () => true,
     apply: () => anything,
   });
-  const closeButton = {
-    addEventListener: (_: string, listener: () => void) => {
-      clickCloseOnOverlay = listener;
+  const buttons: Record<string, unknown> = {
+    'beam-overlay-close': {
+      addEventListener: (_: string, listener: () => void) => {
+        clickCloseOnOverlay = listener;
+      },
     },
+    'beam-overlay-try-again': {
+      addEventListener: (_: string, listener: () => void) => {
+        clickTryAgain = listener;
+      },
+      removeEventListener() {},
+    },
+  };
+  const createOverlay = () => {
+    overlaysShown++;
+    return {
+      setAttribute() {},
+      attachShadow: () => anything,
+      shadowRoot: anything,
+      remove: () => {
+        overlaysShown--;
+      },
+    };
   };
 
   const stored = new Map<string, string>();
 
   Object.assign(globalThis, {
-    document: anything,
+    document: {
+      head: anything,
+      body: anything,
+      getElementById: () => null,
+      createElement: (name: string) =>
+        name === 'div' ? createOverlay() : anything,
+    },
     CSSStyleSheet: class {
       replaceSync() {}
     },
@@ -78,6 +108,8 @@ beforeEach(() => {
       removeEventListener: (_: string, listener: any) =>
         listeners.delete(listener),
       open: () => {
+        if (popupsBlocked) return null;
+
         const popup: Popup = { closed: false };
         popups.push(popup);
         popup.window = {
@@ -329,6 +361,99 @@ test('a late answer does not reach the next call', async () => {
   assert.deepEqual(second, { result: { address: ADDRESS } });
   assertNothingLeft();
 });
+
+test('an answer after the wait is ignored', async () => {
+  const call = await connect(createClient());
+  await closeByPlayer();
+  assert.ok(call.error, 'the call has ended');
+  assertNothingLeft();
+
+  await answer('request_connection_confirmed');
+  assert.equal(call.result, undefined);
+  assert.equal(call.error.message, 'Unable to confirm connection request');
+});
+
+test('closePopup ends a call that waits for a late answer', async () => {
+  const client = createClient();
+  const call = await connect(client);
+  closePopupWindow();
+  await wait(1000);
+  client.closePopup();
+  await wait(500);
+
+  assert.equal(call.error?.message, 'Unable to confirm connection request');
+  assert.equal(overlaysShown, 0);
+  assertNothingLeft();
+});
+
+test('a call ends when "Try again" is blocked and the overlay is closed', async () => {
+  const call = await connect(createClient());
+  popupsBlocked = true;
+  clickTryAgain();
+  await wait(1000);
+  await wait(1000);
+  assert.deepEqual(call, {}, 'the player can still try again');
+
+  clickCloseOnOverlay();
+  await waitOneSecond();
+  assert.equal(call.error?.message, 'Unable to confirm connection request');
+  assertNothingLeft();
+});
+
+test('"Try again" still works after it was blocked', async () => {
+  const call = await connect(createClient());
+  popupsBlocked = true;
+  clickTryAgain();
+  await waitOneSecond();
+  popupsBlocked = false;
+  clickTryAgain();
+  assert.equal(popups.length, 2);
+  await answer('request_connection_confirmed');
+
+  assert.deepEqual(call, { result: { address: ADDRESS } });
+  assertNothingLeft();
+});
+
+for (const delay of [0, 1000]) {
+  const moment = delay ? 'while the first waits for a late answer' : 'at once';
+
+  /** Starts a second call after the first popup has closed */
+  const startSecond = async () => {
+    const client = createClient();
+    const first = await connect(client);
+    const firstPopup = popups.at(-1);
+    closePopupWindow();
+    if (delay) await wait(delay);
+    const second = await connect(client);
+
+    assert.equal(popups.length, 2, 'the second call has its own popup');
+    assert.equal(overlaysShown, 1, 'the first overlay is gone');
+    return { first, firstPopup, second };
+  };
+
+  test(`a second call ${moment} opens a new popup`, async () => {
+    const { first, second } = await startSecond();
+    await wait(1000);
+    assert.ok(first.error, 'the first call has ended');
+    assert.equal(popups.at(-1)?.closed, false);
+
+    await answer('request_connection_confirmed');
+    assert.deepEqual(second, { result: { address: ADDRESS } });
+    assertNothingLeft();
+  });
+
+  test(`a second call ${moment} does not take the late answer of the first`, async () => {
+    const { first, firstPopup, second } = await startSecond();
+    await answer('request_connection_confirmed', firstPopup);
+    assert.deepEqual(first, { result: { address: ADDRESS } });
+    assert.deepEqual(second, {}, 'the second call still waits');
+    assert.equal(popups.at(-1)?.closed, false);
+
+    await answer('request_connection_confirmed');
+    assert.deepEqual(second, { result: { address: ADDRESS } });
+    assertNothingLeft();
+  });
+}
 
 test('calls that share a popup both get its answer', async () => {
   const client = createClient();

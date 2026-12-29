@@ -36,6 +36,9 @@ export default class ConfirmationScreen {
 
   private overlay: Overlay | undefined;
 
+  /** Popups that were closed and then replaced by the popup of a later call */
+  private replacedPopups = new WeakMap<Overlay, Window>();
+
   /** The timer of each call that is waiting for the popup */
   private timers = new Map<MessageHandler, ReturnType<typeof setInterval>>();
 
@@ -49,11 +52,13 @@ export default class ConfirmationScreen {
     RequestSignatureResult | RequestConnectionResult | ConfirmationResult
   > {
     return new Promise((resolve, reject) => {
+      const { overlay } = this;
+
       const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
           data.eventType !== BEAM_EVENT_TYPE ||
-          this.isFromEarlierPopup(source)
+          this.isFromOtherPopup(source, overlay)
         ) {
           return;
         }
@@ -62,29 +67,29 @@ export default class ConfirmationScreen {
 
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.REQUEST_CONNECTION_CONFIRMED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             const { address } = data.payload;
             resolve({ address });
             break;
           }
           case ReceiveMessage.REQUEST_MESSAGE_SIGNATURE_CONFIRMED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             const { signature, address, ownerAddress } = data.payload;
             resolve({ signature, address, ownerAddress });
             break;
           }
           case ReceiveMessage.REQUEST_MESSAGE_SIGNATURE_ERROR: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Error during connection request'));
             break;
           }
           case ReceiveMessage.REQUEST_MESSAGE_SIGNATURE_REJECTED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('User rejected connection request'));
             break;
           }
           default:
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Unsupported message type'));
         }
       };
@@ -95,11 +100,13 @@ export default class ConfirmationScreen {
 
   requestSession(url: string): Promise<ConfirmationResult> {
     return new Promise((resolve, reject) => {
+      const { overlay } = this;
+
       const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
           data.eventType !== BEAM_EVENT_TYPE ||
-          this.isFromEarlierPopup(source)
+          this.isFromOtherPopup(source, overlay)
         ) {
           return;
         }
@@ -108,22 +115,22 @@ export default class ConfirmationScreen {
 
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.REQUEST_SESSION_CONFIRMED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             resolve({ confirmed: true });
             break;
           }
           case ReceiveMessage.REQUEST_SESSION_ERROR: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Error during session request confirmation'));
             break;
           }
           case ReceiveMessage.REQUEST_SESSION_REJECTED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('User rejected session request'));
             break;
           }
           default:
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Unsupported message type'));
         }
       };
@@ -134,11 +141,13 @@ export default class ConfirmationScreen {
 
   signOperation(url: string): Promise<ConfirmationResult> {
     return new Promise((resolve, reject) => {
+      const { overlay } = this;
+
       const messageHandler = ({ data, origin, source }: MessageEvent) => {
         if (
           origin !== this.config.getChainConfig().authUrl ||
           data.eventType !== BEAM_EVENT_TYPE ||
-          this.isFromEarlierPopup(source)
+          this.isFromOtherPopup(source, overlay)
         ) {
           return;
         }
@@ -147,22 +156,22 @@ export default class ConfirmationScreen {
 
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.SIGN_OPERATION_CONFIRMED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             resolve({ confirmed: true });
             break;
           }
           case ReceiveMessage.SIGN_OPERATION_ERROR: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Error during operation signing'));
             break;
           }
           case ReceiveMessage.SIGN_OPERATION_REJECTED: {
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('User rejected operation signing'));
             break;
           }
           default:
-            this.closeWindow();
+            this.closeWindow(overlay);
             reject(new Error('Unsupported message type'));
         }
       };
@@ -176,8 +185,21 @@ export default class ConfirmationScreen {
    */
   loading(popupOptions?: { width: number; height: number }) {
     // Do not recreate the popup if it already exists
-    if (this.overlay && this.confirmationWindow) {
+    if (
+      this.overlay &&
+      this.confirmationWindow &&
+      !this.confirmationWindow.closed
+    ) {
       return this.overlay;
+    }
+
+    if (this.overlay) {
+      // An earlier call can still wait for the answer of the popup that we replace
+      if (this.confirmationWindow) {
+        this.replacedPopups.set(this.overlay, this.confirmationWindow);
+      }
+      this.overlay.remove();
+      this.confirmationWindow = undefined;
     }
 
     this.popupOptions = popupOptions;
@@ -290,12 +312,21 @@ export default class ConfirmationScreen {
     });
   }
 
-  /** A late answer from a popup that is already closed is not meant for the call of the current popup */
-  private isFromEarlierPopup(source: MessageEvent['source']) {
+  /** An answer from the popup of another call is not meant for this one */
+  private isFromOtherPopup(
+    source: MessageEvent['source'],
+    overlay: Overlay | undefined,
+  ) {
+    const popup =
+      this.overlay === overlay
+        ? this.confirmationWindow
+        : overlay && this.replacedPopups.get(overlay);
+
+    if (!source || source === popup) return false;
+
     return (
-      !!this.confirmationWindow &&
-      source !== this.confirmationWindow &&
-      !!(source as Window | null)?.closed
+      source === this.confirmationWindow ||
+      (!!popup && (source as Window).closed)
     );
   }
 
@@ -322,15 +353,17 @@ export default class ConfirmationScreen {
       // is closed and recreated the transaction is not rejected.
       clearInterval(this.timers.get(messageHandler));
       this.confirmationWindow?.close();
+      this.confirmationWindow = undefined;
       this.confirmationWindow = openPopupCenter({
         url: href,
         title: CONFIRMATION_WINDOW_TITLE,
         width: this.popupOptions?.width || CONFIRMATION_WINDOW_WIDTH,
         height: this.popupOptions?.height || CONFIRMATION_WINDOW_HEIGHT,
       });
-      this.startTimer(messageHandler, timerCallback);
     } catch {
-      /* Empty */
+      // The popup is blocked, the player can try again or close the overlay
     }
+
+    this.startTimer(messageHandler, timerCallback);
   }
 }

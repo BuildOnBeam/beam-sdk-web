@@ -7,8 +7,13 @@ function App() {
    * This allows you to connect to Beam wallets without using wagmi.sh/rainbowkit or other web3 implementation libraries.
    */
   async function handleConnect() {
-    const result = await beam.connectUserToGame();
-    alert(`the user address is ${result.address}`);
+    try {
+      const result = await beam.connectUserToGame();
+      alert(`the user address is ${result.address}`);
+    } catch (error) {
+      // For example when the user closes the popup
+      alert(error instanceof Error ? error.message : 'Unable to connect');
+    }
   }
 
   return (
