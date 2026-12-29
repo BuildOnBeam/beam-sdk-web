@@ -20,16 +20,16 @@
   "license": "ISC",
   "devDependencies": {
     "@types/uuid": "^9.0.8",
-    "glob": "^10.4.5",
+    "glob": "^14.0.6",
     "tsx": "^4.19.3",
     "typescript": "^5.8.3"
   },
   "dependencies": {
     "@ethersproject/providers": "^5.8.0",
-    "axios": "^1.8.4",
+    "axios": "^1.22.0",
     "events": "^3.3.0",
     "jwt-decode": "^4.0.0",
-    "orval": "^6.31.0",
+    "orval": "^8.22.0",
     "uuid": "^10.0.0",
     "viem": "^2.27.2"
   }
