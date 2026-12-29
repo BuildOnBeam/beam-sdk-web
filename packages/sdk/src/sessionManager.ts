@@ -368,8 +368,8 @@ export class SessionManager {
           connectionRequest.url,
         );
 
-        if (!result) {
-          throw new Error('Connection request failed');
+        if (!('address' in result)) {
+          throw new Error('Unable to confirm connection request');
         }
 
         this.log('Connection request successful');
@@ -803,13 +803,13 @@ export class SessionManager {
   }) {
     return <T>(task: () => Promise<T>): (() => Promise<T>) =>
       async () => {
-        this.#confirm.loading(popupWindowSize);
+        const popup = this.#confirm.loading(popupWindowSize);
 
         try {
           return await task();
         } catch (err) {
           if (!this.#config.debug) {
-            this.#confirm.closeWindow();
+            this.#confirm.closeWindow(popup);
           }
           throw err;
         }

@@ -28,19 +28,19 @@ export default class ConfirmationScreen {
   private popupOptions: { width: number; height: number } | undefined;
 
   private overlay: Overlay | undefined;
-  private overlayClosed: boolean;
 
-  // @ts-ignore
-  private timer: NodeJS.Timeout | undefined;
+  /** The timer of each call that is waiting for the popup */
+  private timers = new Map<MessageHandler, ReturnType<typeof setInterval>>();
 
   constructor(config: BeamConfiguration) {
     this.config = config;
-    this.overlayClosed = false;
   }
 
   requestConnection(
     url: string,
-  ): Promise<RequestSignatureResult | RequestConnectionResult> {
+  ): Promise<
+    RequestSignatureResult | RequestConnectionResult | ConfirmationResult
+  > {
     return new Promise((resolve, reject) => {
       const messageHandler = ({ data, origin }: MessageEvent) => {
         if (
@@ -49,6 +49,8 @@ export default class ConfirmationScreen {
         ) {
           return;
         }
+
+        this.stopWaiting(messageHandler);
 
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.REQUEST_CONNECTION_CONFIRMED: {
@@ -93,6 +95,8 @@ export default class ConfirmationScreen {
           return;
         }
 
+        this.stopWaiting(messageHandler);
+
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.REQUEST_SESSION_CONFIRMED: {
             this.closeWindow();
@@ -129,6 +133,8 @@ export default class ConfirmationScreen {
           return;
         }
 
+        this.stopWaiting(messageHandler);
+
         switch (data.messageType as ReceiveMessage) {
           case ReceiveMessage.SIGN_OPERATION_CONFIRMED: {
             this.closeWindow();
@@ -155,10 +161,13 @@ export default class ConfirmationScreen {
     });
   }
 
+  /**
+   * Opens the popup and returns its overlay, which identifies the popup in closeWindow
+   */
   loading(popupOptions?: { width: number; height: number }) {
     // Do not recreate the popup if it already exists
     if (this.overlay && this.confirmationWindow) {
-      return;
+      return this.overlay;
     }
 
     this.popupOptions = popupOptions;
@@ -198,13 +207,20 @@ export default class ConfirmationScreen {
         }
       },
       () => {
-        this.overlayClosed = true;
         this.closeWindow();
       },
     );
+
+    return this.overlay;
   }
 
-  closeWindow() {
+  /**
+   * Closes the popup. With an overlay, it only closes the popup of that overlay,
+   * and not one that was opened later.
+   */
+  closeWindow(overlay = this.overlay) {
+    if (overlay !== this.overlay) return;
+
     this.confirmationWindow?.close();
     this.confirmationWindow = undefined;
     this.overlay?.remove();
@@ -223,36 +239,59 @@ export default class ConfirmationScreen {
 
     // This indicates the user closed the overlay so the transaction should be rejected
     if (!this.overlay) {
-      this.overlayClosed = false;
+      this.stopWaiting(messageHandler);
       resolve({ confirmed: false });
       return;
     }
 
+    const { overlay } = this;
+
     // https://stackoverflow.com/questions/9388380/capture-the-close-event-of-popup-window-in-javascript/48240128#48240128
     const timerCallback = () => {
-      if (this.confirmationWindow?.closed || this.overlayClosed) {
-        clearInterval(this.timer);
-        window.removeEventListener('message', messageHandler);
-        resolve({ confirmed: false });
-        this.overlayClosed = false;
-        this.confirmationWindow = undefined;
-      }
-    };
-    this.timer = setInterval(
-      timerCallback,
-      CONFIRMATION_WINDOW_CLOSED_POLLING_DURATION,
-    );
+      // The overlay is removed when the popup is closed from this page
+      const isCurrentPopup = this.overlay === overlay;
 
-    this.overlay.update(() => {
-      return this.recreateConfirmationWindow(href, timerCallback);
+      if (isCurrentPopup && !this.confirmationWindow?.closed) return;
+
+      this.stopWaiting(messageHandler);
+      resolve({ confirmed: false });
+
+      // Another call can already have opened a new popup
+      if (isCurrentPopup) this.confirmationWindow = undefined;
+    };
+    this.startTimer(messageHandler, timerCallback);
+
+    overlay.update(() => {
+      return this.recreateConfirmationWindow(
+        href,
+        messageHandler,
+        timerCallback,
+      );
     });
   }
 
-  private recreateConfirmationWindow(href: string, timerCallback: () => void) {
+  private startTimer(messageHandler: MessageHandler, callback: () => void) {
+    this.timers.set(
+      messageHandler,
+      setInterval(callback, CONFIRMATION_WINDOW_CLOSED_POLLING_DURATION),
+    );
+  }
+
+  private stopWaiting(messageHandler: MessageHandler) {
+    clearInterval(this.timers.get(messageHandler));
+    this.timers.delete(messageHandler);
+    window.removeEventListener('message', messageHandler);
+  }
+
+  private recreateConfirmationWindow(
+    href: string,
+    messageHandler: MessageHandler,
+    timerCallback: () => void,
+  ) {
     try {
       // Clears and recreates the timer to ensure when the confirmation window
       // is closed and recreated the transaction is not rejected.
-      clearInterval(this.timer);
+      clearInterval(this.timers.get(messageHandler));
       this.confirmationWindow?.close();
       this.confirmationWindow = openPopupCenter({
         url: href,
@@ -260,10 +299,7 @@ export default class ConfirmationScreen {
         width: this.popupOptions?.width || CONFIRMATION_WINDOW_WIDTH,
         height: this.popupOptions?.height || CONFIRMATION_WINDOW_HEIGHT,
       });
-      this.timer = setInterval(
-        timerCallback,
-        CONFIRMATION_WINDOW_CLOSED_POLLING_DURATION,
-      );
+      this.startTimer(messageHandler, timerCallback);
     } catch {
       /* Empty */
     }
