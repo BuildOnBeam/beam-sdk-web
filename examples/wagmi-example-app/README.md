@@ -1,30 +1,71 @@
-# React + TypeScript + Vite
+# Beam SDK Wagmi Example App
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+This example demonstrates how to integrate the Beam Web SDK into your web application using Wagmi, allowing you to connect your Beam wallet and interact with the Beam chain.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react/README.md) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+- Connect with your Beam wallet
+- Set approvalForAll for a contract
 
-## Expanding the ESLint configuration
+## Getting Started
 
-If you are developing a production application, we recommend updating the configuration to enable type aware lint rules:
+### Prerequisites
 
-- Configure the top-level `parserOptions` property like this:
+- Node.js 20.x or later
+- pnpm (but you can use npm or yarn as well)
+- A Beam API key (request one at [build@onbeam](mailto:build@onbeam)). 
 
-```js
-export default {
-  // other rules...
-  parserOptions: {
-    ecmaVersion: 'latest',
-    sourceType: 'module',
-    project: ['./tsconfig.json', './tsconfig.node.json'],
-    tsconfigRootDir: __dirname,
-  },
-}
+### Installation
+
+1. Clone the repository:
+```bash
+git clone https://github.com/BuildOnBeam/beam-sdk-web
 ```
 
-- Replace `plugin:@typescript-eslint/recommended` to `plugin:@typescript-eslint/recommended-type-checked` or `plugin:@typescript-eslint/strict-type-checked`
-- Optionally add `plugin:@typescript-eslint/stylistic-type-checked`
-- Install [eslint-plugin-react](https://github.com/jsx-eslint/eslint-plugin-react) and add `plugin:react/recommended` & `plugin:react/jsx-runtime` to the `extends` list
+2. Install dependencies (we're using pnpm as the package manager):
+```bash
+pnpm install
+```
+
+3. Build the SDK:
+```bash
+pnpm sdk prepublish
+```
+
+4. Navigate to the example app directory:
+```bash
+cd beam-sdk-web/examples/wagmi-example-app
+```
+
+5. Copy the `.env.example` file to `.env.local` and add your Beam API key.
+```env
+VITE_BEAM_PUBLISHABLE_KEY=your-beam-testnet-publishable-key
+```
+
+6. Start the development server:
+```bash
+pnpm dev
+```
+
+## Available Scripts
+
+- `pnpm dev` - Start the development server
+- `pnpm build` - Build the example app
+- `pnpm lint` - Lint the example app
+- `pnpm preview` - Preview the production build
+
+## Learn More
+
+For more information about the Beam SDK:
+
+- [Beam API Documentation](https://docs.onbeam.com)
+- [Main SDK Repository](https://github.com/BuildOnBeam/beam-sdk-web)
+- [Beam Chain Documentation](https://docs.onbeam.com/sdk)
+
+## Support
+
+If you need help or have questions:
+
+- Email: [build@onbeam.com](mailto:build@onbeam.com)
+- Telegram: [Join our community](https://t.me/buildonbeam)
+- GitHub Issues: [Report bugs](https://github.com/BuildOnBeam/beam-sdk-web/issues)
